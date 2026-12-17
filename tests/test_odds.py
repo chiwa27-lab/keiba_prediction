@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -22,10 +23,16 @@ class StubClient:
     def __init__(self, pages: dict[str, str]) -> None:
         self.pages = pages
         self.requested: list[tuple[str, bool]] = []
+        self.invalidated: list[str] = []
+        self.on_get: Callable[[], None] = lambda: None
 
     def get(self, url: str, *, use_cache: bool = True) -> str:
         self.requested.append((url, use_cache))
+        self.on_get()
         return self.pages.get(url, "<html></html>")
+
+    def invalidate(self, url: str) -> None:
+        self.invalidated.append(url)
 
 
 class FakeClock:
@@ -83,6 +90,7 @@ def test_find_targets_uses_jst_post_times() -> None:
         ("202645121801", datetime(2026, 12, 18, 14, 45, tzinfo=JST)),
     ]
     assert client.requested == [(race_list_url("20261218"), False)]
+    assert client.invalidated == [race_list_url("20261218")]
 
 
 def test_watcher_waits_until_minutes_before_and_skips_started_races(tmp_path: Path) -> None:
@@ -121,3 +129,32 @@ def test_watcher_records_failed_parse(tmp_path: Path) -> None:
     stats = watcher.run([target])
     assert stats.failed_races == [target.race_id]
     assert clock.slept == 0
+
+
+def test_watcher_fetches_one_minute_before(tmp_path: Path) -> None:
+    target = OddsTarget("202645121601", "15:00", datetime(2026, 12, 16, 15, 0, tzinfo=JST))
+    clock = FakeClock(datetime(2026, 12, 16, 14, 0, tzinfo=JST))
+    client = StubClient({odds_url(target.race_id): load("odds_real.html")})
+    client.on_get = lambda: clock.sleep(5)
+    watcher = OddsWatcher(
+        client,  # type: ignore[arg-type]
+        RaceStore(tmp_path / "db.sqlite"),
+        minutes_before=1,
+        now=clock,
+        sleep=clock.sleep,
+    )
+    assert watcher.run([target]).saved_races == [target.race_id]
+
+
+def test_watcher_does_not_save_odds_fetched_after_post_time(tmp_path: Path) -> None:
+    target = OddsTarget("202645121601", "15:00", datetime(2026, 12, 16, 15, 0, tzinfo=JST))
+    clock = FakeClock(datetime(2026, 12, 16, 14, 59, 50, tzinfo=JST))
+    client = StubClient({odds_url(target.race_id): load("odds_real.html")})
+    client.on_get = lambda: clock.sleep(30)
+    store = RaceStore(tmp_path / "db.sqlite")
+    watcher = OddsWatcher(client, store, now=clock, sleep=clock.sleep)  # type: ignore[arg-type]
+
+    stats = watcher.run([target])
+
+    assert stats.skipped_races == [target.race_id]
+    assert store.count("odds_snapshots") == 0

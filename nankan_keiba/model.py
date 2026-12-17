@@ -280,7 +280,7 @@ def market_offsets(frame: pd.DataFrame) -> dict[str, npt.NDArray[np.float64]]:
     """単勝オッズから出した勝率・3 着内確率の logit（ズレ学習の出発点）.
 
     勝率は 1/オッズ をレース内で合計 1 にしたもの、3 着内確率はその勝率から Plackett-Luce で求める。
-    オッズの無い馬はそのレースで最も人気の無い馬と同じオッズとみなす。
+    オッズの無い馬はそのレースで最も人気の無い馬と同じオッズとみなす。全馬にオッズの無いレースは全馬同じ確率から始める。
     """
     race_id = frame["race_id"].reset_index(drop=True)
     odds = pd.to_numeric(frame["win_odds"], errors="coerce").reset_index(drop=True)
@@ -288,7 +288,8 @@ def market_offsets(frame: pd.DataFrame) -> dict[str, npt.NDArray[np.float64]]:
     odds = odds.fillna(odds.groupby(race_id).transform("max"))
     if odds.isna().any():
         missing = sorted(set(race_id[odds.isna()]))
-        raise ValueError(f"単勝オッズ（予想オッズ）が無いレースはオッズ起点のモデルで予想できません: {missing}")
+        logger.warning("単勝オッズ（予想オッズ）が無いため、全馬同じ確率から予想します: %s", ", ".join(missing))
+        odds = odds.fillna(1.0)
     q = 1 / odds
     win = np.asarray(q / q.groupby(race_id).transform("sum"), dtype=float)
     top3 = np.clip(race_top3(win, race_id), 1e-4, 1 - 1e-4)

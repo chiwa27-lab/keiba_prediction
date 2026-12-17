@@ -120,9 +120,9 @@ def test_market_offsets_from_win_odds() -> None:
     assert top3[0] > top3[1] > top3[2]
 
 
-def test_market_offsets_requires_odds() -> None:
-    with pytest.raises(ValueError, match="オッズ"):
-        market_offsets(pd.DataFrame({"race_id": ["a", "a"], "win_odds": [None, None]}))
+def test_market_offsets_without_odds_starts_uniform() -> None:
+    offsets = market_offsets(pd.DataFrame({"race_id": ["a"] * 4 + ["b"] * 2, "win_odds": [None] * 4 + [2.0, 2.0]}))
+    np.testing.assert_allclose(1 / (1 + np.exp(-offsets["win"])), [0.25] * 4 + [0.5] * 2, rtol=1e-6)
 
 
 def test_market_model_starts_from_odds(tmp_path: Path) -> None:

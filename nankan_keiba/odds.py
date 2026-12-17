@@ -18,8 +18,6 @@ from .webapp import JST
 logger = logging.getLogger(__name__)
 
 DEFAULT_MINUTES_BEFORE = 30.0
-# 寝過ごし・取得失敗の再試行に使う、発走までの最短の余裕（分）
-MIN_MINUTES_LEFT = 1.0
 MAX_SLEEP_SEC = 60.0
 
 
@@ -42,7 +40,11 @@ def find_targets(
 ) -> list[OddsTarget]:
     """指定日の対象レースと発走時刻（日本時間）. 発走時刻の変更に備えてキャッシュしない."""
     day = kaisai_date.strftime("%Y%m%d")
-    times = parse_post_times(client.get(race_list_url(day), use_cache=False), day, place_codes)
+    url = race_list_url(day)
+    html = client.get(url, use_cache=False)
+    # 結果リンクの無い開催中の一覧がキャッシュに残ると、後日の結果取り込み（collect）がレースを取りこぼす
+    client.invalidate(url)
+    times = parse_post_times(html, day, place_codes)
     targets = []
     for race_id, hhmm in times.items():
         hour, minute = (int(v) for v in hhmm.split(":"))
@@ -70,8 +72,13 @@ class OddsWatcher:
         self._sleep = sleep
 
     def fetch(self, target: OddsTarget) -> list[OddsSnapshot]:
-        html = self.client.get(odds_url(target.race_id), use_cache=False)
+        """オッズを取得して保存する. 再試行などで取得が発走後になったら保存せず空のリストを返す."""
+        url = odds_url(target.race_id)
+        html = self.client.get(url, use_cache=False)
+        self.client.invalidate(url)
         fetched = self._now()
+        if fetched >= target.post_at:
+            return []
         snapshots = parse_odds(
             html,
             target.race_id,
@@ -87,15 +94,17 @@ class OddsWatcher:
         for target in sorted(targets, key=lambda t: t.post_at):
             due = target.post_at - timedelta(minutes=self.minutes_before)
             self._wait_until(due)
-            if self._now() > target.post_at - timedelta(minutes=MIN_MINUTES_LEFT):
-                logger.info("%s: 発走（%s）直前・発走後のため取得しません", target.race_id, target.post_time)
+            snapshots: list[OddsSnapshot] = []
+            if self._now() < target.post_at:
+                try:
+                    snapshots = self.fetch(target)
+                except (ParseError, NotFoundError) as exc:
+                    logger.warning("%s", exc)
+                    stats.failed_races.append(target.race_id)
+                    continue
+            if not snapshots:
+                logger.info("%s: 発走（%s）後のため保存しません", target.race_id, target.post_time)
                 stats.skipped_races.append(target.race_id)
-                continue
-            try:
-                snapshots = self.fetch(target)
-            except (ParseError, NotFoundError) as exc:
-                logger.warning("%s", exc)
-                stats.failed_races.append(target.race_id)
                 continue
             status = snapshots[0].odds_status
             logger.info(
