@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, fields
 from pathlib import Path
 
-from .models import Payout, Pedigree, RaceInfo, RaceResult, ResultEntry
+from .models import OddsSnapshot, Payout, Pedigree, RaceInfo, RaceResult, ResultEntry
 
 _SQL_TYPES = {int: "INTEGER", float: "REAL", str: "TEXT"}
 _TABLES: dict[str, tuple[type, str]] = {
@@ -14,6 +14,7 @@ _TABLES: dict[str, tuple[type, str]] = {
     "results": (ResultEntry, "FOREIGN KEY (race_id) REFERENCES races(race_id)"),
     "payouts": (Payout, "FOREIGN KEY (race_id) REFERENCES races(race_id)"),
     "pedigrees": (Pedigree, "PRIMARY KEY (horse_id)"),
+    "odds_snapshots": (OddsSnapshot, "PRIMARY KEY (race_id, horse_number, fetched_at)"),
 }
 
 
@@ -39,6 +40,7 @@ class RaceStore:
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_results_race ON results(race_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_results_horse ON results(horse_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_payouts_race ON payouts(race_id)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_odds_race ON odds_snapshots(race_id)")
         self.conn.commit()
 
     def has_race(self, race_id: str) -> bool:
@@ -58,6 +60,18 @@ class RaceStore:
     def save_pedigree(self, pedigree: Pedigree) -> None:
         with self.conn:
             self._insert("pedigrees", [asdict(pedigree)], replace=True)
+
+    def save_odds(self, snapshots: Iterable[OddsSnapshot]) -> None:
+        with self.conn:
+            self._insert("odds_snapshots", [asdict(s) for s in snapshots], replace=True)
+
+    def odds_race_ids(self, min_minutes_before: float) -> set[str]:
+        """発走の ``min_minutes_before`` 分以上前に発売中のオッズを保存済みのレース."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT race_id FROM odds_snapshots WHERE odds_status = 'real' AND minutes_before >= ?",
+            (min_minutes_before,),
+        )
+        return {row[0] for row in rows}
 
     def missing_pedigrees(self, horse_ids: Iterable[str]) -> list[str]:
         """指定した馬のうち、血統が未取得のもの."""

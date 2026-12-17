@@ -8,7 +8,15 @@ import pandas as pd
 import pytest
 
 from nankan_keiba.features import build_features
-from nankan_keiba.model import RaceModel, log_loss, plackett_luce_top3, race_softmax, roc_auc, train
+from nankan_keiba.model import (
+    RaceModel,
+    log_loss,
+    market_offsets,
+    plackett_luce_top3,
+    race_softmax,
+    roc_auc,
+    train,
+)
 
 
 def _synthetic_history(days: int = 60, races_per_day: int = 4, field: int = 8) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -61,7 +69,7 @@ def test_metrics() -> None:
     assert abs(log_loss(y, np.array([0.5, 0.5, 0.5, 0.5])) - np.log(2)) < 1e-12
 
 
-@pytest.mark.parametrize("objective", ["lambdarank", "binary"])
+@pytest.mark.parametrize("objective", ["lambdarank", "binary", "market"])
 def test_train_evaluate_save_and_predict(tmp_path: Path, objective: str) -> None:
     history, payouts = _synthetic_history()
     features = build_features(history)
@@ -97,3 +105,29 @@ def test_race_softmax_sums_to_one_per_race() -> None:
     p = race_softmax(np.array([1.0, 2.0, 0.0, 0.0, 3.0]), race)
     np.testing.assert_allclose(pd.Series(p).groupby(race).sum(), [1.0, 1.0])
     assert p[1] > p[0]
+
+
+def test_market_offsets_from_win_odds() -> None:
+    frame = pd.DataFrame(
+        {"race_id": ["a"] * 4 + ["b"] * 4, "win_odds": [2.0, 4.0, 8.0, None, 2.0, 4.0, 4.0, 8.0]},
+        index=range(10, 18),
+    )
+    offsets = market_offsets(frame)
+    win = 1 / (1 + np.exp(-offsets["win"]))
+    np.testing.assert_allclose(win[:4], [0.5, 0.25, 0.125, 0.125], rtol=1e-6)
+    np.testing.assert_allclose(pd.Series(win).groupby(frame["race_id"].to_numpy()).sum(), [1.0, 1.0], rtol=1e-6)
+    top3 = 1 / (1 + np.exp(-offsets["top3"]))
+    assert top3[0] > top3[1] > top3[2]
+
+
+def test_market_offsets_requires_odds() -> None:
+    with pytest.raises(ValueError, match="オッズ"):
+        market_offsets(pd.DataFrame({"race_id": ["a", "a"], "win_odds": [None, None]}))
+
+
+def test_market_model_starts_from_odds(tmp_path: Path) -> None:
+    history, payouts = _synthetic_history()
+    model, _ = train(build_features(history), payouts, valid_from=date(2026, 2, 20), objective="market")
+    assert model.objective == "market"
+    assert not model.use_odds
+    assert "win_odds" not in model.features

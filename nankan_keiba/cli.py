@@ -16,9 +16,11 @@ from .config import DEFAULT_INTERVAL_SEC, DEFAULT_JITTER_SEC, DEFAULT_USER_AGENT
 from .features import build_features, load_history, load_win_payouts
 from .model import OBJECTIVES, RaceModel
 from .model import train as train_model
+from .odds import DEFAULT_MINUTES_BEFORE, OddsWatcher, find_targets
 from .predict import find_race_ids, format_predictions, run_prediction
 from .simulate import format_summary, leaks_training, run_simulation
 from .storage import RaceStore
+from .webapp import jst_today
 
 logger = logging.getLogger("nankan_keiba")
 
@@ -94,7 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--objective",
         choices=OBJECTIVES,
         default="binary",
-        help="binary: 1 着・3 着内を別々に 2 値分類（既定） / lambdarank: レース内の順位を直接学習",
+        help=(
+            "binary: 1 着・3 着内を別々に 2 値分類（既定） / lambdarank: レース内の順位を直接学習"
+            " / market: 単勝オッズから出した確率を出発点に、オッズからのズレだけを学習"
+        ),
     )
 
     predict = sub.add_parser("predict", help="出馬表を取得して着順を予想")
@@ -115,6 +120,28 @@ def build_parser() -> argparse.ArgumentParser:
     predict.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_SEC)
     predict.add_argument("--user-agent", default=DEFAULT_USER_AGENT)
 
+    odds = sub.add_parser(
+        "odds", help="各レースの発走 N 分前に単勝・複勝オッズを取得して保存（その日の最終レースまで待機）"
+    )
+    odds.add_argument("--date", type=_parse_date, help="開催日 YYYY-MM-DD（既定: 日本時間の今日）")
+    odds.add_argument(
+        "--minutes-before",
+        type=float,
+        default=DEFAULT_MINUTES_BEFORE,
+        help=f"発走の何分前に取得するか（既定: {DEFAULT_MINUTES_BEFORE:g}）",
+    )
+    odds.add_argument(
+        "--places",
+        nargs="+",
+        choices=sorted(NANKAN_PLACES),
+        default=sorted(NANKAN_PLACES),
+        help="競馬場コード（既定: 全て）",
+    )
+    odds.add_argument("--db", type=Path, default=Path("data/nankan.sqlite"))
+    odds.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
+    odds.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_SEC)
+    odds.add_argument("--user-agent", default=DEFAULT_USER_AGENT)
+
     simulate = sub.add_parser("simulate", help="保存済みの結果・払戻で、予想どおりに買った場合の回収率を答え合わせ")
     simulate.add_argument("--from", dest="start", type=_parse_date, required=True, help="開始日 YYYY-MM-DD")
     simulate.add_argument("--to", dest="end", type=_parse_date, help="終了日 YYYY-MM-DD（既定: 開始日と同じ）")
@@ -126,6 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--db", type=Path, default=Path("data/nankan.sqlite"))
     web.add_argument("--model-dir", type=Path, default=Path("data/model"))
     web.add_argument("--odds-model-dir", type=Path, default=Path("data/model_odds"))
+    web.add_argument("--market-model-dir", type=Path, default=Path("data/model_market"))
     web.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
     web.add_argument("--port", type=int, default=8501)
     web.add_argument("--no-browser", action="store_true", help="起動時にブラウザを開かない")
@@ -268,6 +296,44 @@ def _run_predict(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_odds(args: argparse.Namespace) -> int:
+    kaisai_date = args.date or jst_today()
+    client = PoliteHttpClient(args.cache_dir, interval=args.interval, user_agent=args.user_agent)
+    store = RaceStore(args.db)
+    try:
+        targets = find_targets(client, kaisai_date, args.places)
+        if not targets:
+            logger.error("%s の対象レースが見つかりません", kaisai_date)
+            return 1
+        logger.info(
+            "%s: %d レース（%s〜%s 発走）の %g 分前にオッズを取得します。終わるまでこのまま待機します（中断は Ctrl+C）",
+            kaisai_date,
+            len(targets),
+            targets[0].post_time,
+            targets[-1].post_time,
+            args.minutes_before,
+        )
+        stats = OddsWatcher(client, store, minutes_before=args.minutes_before).run(targets)
+        logger.info(
+            "完了: 保存 %d / 発走済みで取得せず %d / 失敗 %d",
+            len(stats.saved_races),
+            len(stats.skipped_races),
+            len(stats.failed_races),
+        )
+    except AccessDeniedError as exc:
+        logger.error("%s", exc)
+        return 2
+    except FetchError as exc:
+        logger.error("%s", exc)
+        return 1
+    except KeyboardInterrupt:
+        logger.warning("中断しました")
+        return 130
+    finally:
+        store.close()
+    return 0
+
+
 def _run_simulate(args: argparse.Namespace) -> int:
     end = args.end or args.start
     model = RaceModel.load(args.model_dir)
@@ -304,6 +370,7 @@ def _run_web(args: argparse.Namespace) -> int:
         "--",
         *("--db", str(args.db), "--model-dir", str(args.model_dir)),
         *("--odds-model-dir", str(args.odds_model_dir), "--cache-dir", str(args.cache_dir)),
+        *("--market-model-dir", str(args.market_model_dir)),
     ]
     url = f"http://localhost:{args.port}"
     print(f"ブラウザで {url} を開いてください（終了するときは Ctrl+C）")
@@ -326,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_predict(args)
     if args.command == "pedigree":
         return _run_pedigree(args)
+    if args.command == "odds":
+        return _run_odds(args)
     if args.command == "simulate":
         return _run_simulate(args)
     if args.command == "web":

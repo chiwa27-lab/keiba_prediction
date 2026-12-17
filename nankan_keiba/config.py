@@ -41,5 +41,10 @@ def shutuba_url(race_id: str) -> str:
     return f"{NAR_BASE_URL}/race/shutuba.html?race_id={race_id}"
 
 
+def odds_url(race_id: str) -> str:
+    """単勝・複勝オッズ（発売前は予想オッズ）."""
+    return f"{NAR_BASE_URL}/odds/index.html?type=b1&race_id={race_id}"
+
+
 def horse_pedigree_url(horse_id: str) -> str:
     return f"{DB_BASE_URL}/horse/ped/{horse_id}/"
