@@ -12,6 +12,7 @@ import pandas as pd
 
 from .features import build_features, load_history
 from .model import RaceModel
+from .value import VALUE_BET, VALUE_LABEL, value_bets
 
 STAKE_YEN = 100
 SCRATCH_STATUSES = ("取消", "除外")
@@ -84,10 +85,13 @@ def payout_table(payouts: pd.DataFrame) -> dict[tuple[str, str], dict[tuple[int,
     return table
 
 
-def settle(predictions: pd.DataFrame, payouts: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def settle(
+    predictions: pd.DataFrame, payouts: pd.DataFrame, *, value: bool = False
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """予想（race_id・horse_number・pred_rank）と払戻から、レース別・券種別の収支と券種別の集計を返す.
 
     発売のなかった券種（払戻が保存されていない券種）はそのレースでは買わなかったものとする。
+    ``value=True`` なら、期待値で選んだ単勝（``value_bets``。予想に ``win_odds`` が必要）も別に集計する。
     """
     table = payout_table(payouts)
     rows: list[dict[str, object]] = []
@@ -98,23 +102,35 @@ def settle(predictions: pd.DataFrame, payouts: pd.DataFrame) -> tuple[pd.DataFra
             paid = table.get((str(race_id), bet))
             if not paid or not combos:
                 continue
-            hits = sorted(c for c in combos if c in paid)
-            rows.append(
-                {
-                    "race_id": race_id,
-                    "race_date": race_date,
-                    "券種": bet,
-                    "購入点数": len(combos),
-                    "投資額": len(combos) * STAKE_YEN,
-                    "払戻額": sum(paid[c] for c in hits) * STAKE_YEN // 100,
-                    "的中": " / ".join("-".join(str(n) for n in c) for c in hits),
-                }
-            )
+            rows.append(_detail_row(race_id, race_date, bet, combos, paid))
+    if value:
+        for race_id, bets in value_bets(predictions).groupby("race_id", sort=True):
+            paid = table.get((str(race_id), "単勝"))
+            if paid:
+                race_date = bets["race_date"].iloc[0] if "race_date" in bets else None
+                combos = {(int(h),) for h in bets["horse_number"]}
+                rows.append(_detail_row(race_id, race_date, VALUE_BET, combos, paid))
     details = pd.DataFrame(rows, columns=DETAIL_COLUMNS)
     return summarize(details), details
 
 
+def _detail_row(
+    race_id: object, race_date: object, bet: str, combos: set[tuple[int, ...]], paid: dict[tuple[int, ...], int]
+) -> dict[str, object]:
+    hits = sorted(c for c in combos if c in paid)
+    return {
+        "race_id": race_id,
+        "race_date": race_date,
+        "券種": bet,
+        "購入点数": len(combos),
+        "投資額": len(combos) * STAKE_YEN,
+        "払戻額": sum(paid[c] for c in hits) * STAKE_YEN // 100,
+        "的中": " / ".join("-".join(str(n) for n in c) for c in hits),
+    }
+
+
 def summarize(details: pd.DataFrame) -> pd.DataFrame:
+    """券種別の集計と、◎○▲△ の買い目の合計. 期待値で選んだ単勝は合計に含めず、最後の行に出す."""
     rows = []
     for bet, label in BET_TYPES.items():
         d = details[details["券種"] == bet]
@@ -122,8 +138,11 @@ def summarize(details: pd.DataFrame) -> pd.DataFrame:
             continue
         rows.append(_summary_row(bet, label, d))
     if rows:
-        total = _summary_row("合計", "", details)
+        total = _summary_row("合計", "", details[details["券種"] != VALUE_BET])
         rows.append({**total, "的中レース数": None, "的中率": None})
+    value = details[details["券種"] == VALUE_BET]
+    if not value.empty:
+        rows.append(_summary_row(VALUE_BET, VALUE_LABEL, value))
     return pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
 
 
@@ -147,7 +166,7 @@ def predict_saved_races(model: RaceModel, history: pd.DataFrame, start: date, en
     """DB に保存済みのレースを、取消・除外を除いた出走馬で予想し直す.
 
     特徴量は予想対象より前の情報だけで作る（同じ日の前のレースの結果は使う＝発走直前の予想と同じ条件）。
-    オッズありモデルは確定オッズを使う。
+    オッズあり・オッズ起点モデルは確定オッズを使う。
     """
     features = build_features(history)
     day = features["race_date"].dt.date
@@ -157,12 +176,13 @@ def predict_saved_races(model: RaceModel, history: pd.DataFrame, start: date, en
     pred = model.predict(target)
     dates = target[["race_id", "race_date"]].drop_duplicates("race_id")
     pred = pred.merge(dates.assign(race_date=dates["race_date"].dt.strftime("%Y-%m-%d")), on="race_id")
+    pred = pred.merge(target[["race_id", "horse_number", "win_odds"]], on=["race_id", "horse_number"])
     return pred.sort_values(["race_id", "pred_rank"]).reset_index(drop=True)
 
 
 def run_simulation(db_path: Path, model: RaceModel, start: date, end: date) -> Simulation:
     pred = predict_saved_races(model, load_history(db_path), start, end)
-    summary, details = settle(pred, load_payouts(db_path))
+    summary, details = settle(pred, load_payouts(db_path), value=model.objective == "market")
     return Simulation(pred, summary, details)
 
 

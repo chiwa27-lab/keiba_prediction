@@ -64,6 +64,8 @@ def test_race_table_orders_by_prediction_and_adds_results(tmp_path: Path) -> Non
     assert list(table["着順"]) == ["中止", "1", "2"]
     assert table["勝率"].iloc[0] == pytest.approx(40.0)
 
+    assert "期待値" not in table
+    assert race_table(_pred(), actual, show_ev=True)["期待値"].notna().all()
     no_result = race_table(_pred(), load_actual_results(tmp_path / "missing.sqlite", ["202642102101"]))
     assert "着順" not in no_result.columns
 

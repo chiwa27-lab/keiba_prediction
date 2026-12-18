@@ -6,6 +6,7 @@ import pandas as pd
 
 from nankan_keiba.model import RaceModel
 from nankan_keiba.simulate import leaks_training, payout_table, settle, tickets
+from nankan_keiba.value import VALUE_BET
 
 
 def test_tickets_follow_predicted_marks() -> None:
@@ -78,6 +79,31 @@ def test_settle_counts_hits_and_skips_unsold_bet_types() -> None:
     assert total["払戻額"] == 460 + 120 + 560 + 570 + 570 + 3840
     assert pd.isna(total["的中レース数"])
     assert details.loc[details["券種"] == "ワイド", "的中"].iloc[0] == "6-13 / 11-13"
+
+
+def test_settle_value_bets_are_reported_separately() -> None:
+    pred = pd.DataFrame(
+        {
+            "race_id": ["r1"] * 3 + ["r2"] * 2,
+            "race_date": ["2026-10-21"] * 5,
+            "horse_number": [1, 2, 3, 1, 2],
+            "pred_rank": [1, 2, 3, 1, 2],
+            "win_prob": [0.6, 0.35, 0.05, 0.9, 0.1],
+            "win_odds": [1.5, 3.0, 25.0, 1.1, 8.0],
+        }
+    )
+    payouts = pd.DataFrame(
+        [("r1", "単勝", "3", 2500), ("r2", "単勝", "1", 110)],
+        columns=["race_id", "bet_type", "combination", "payout_yen"],
+    )
+    summary, details = settle(pred, payouts, value=True)
+    by_bet = summary.set_index("券種")
+    assert list(summary["券種"]) == ["単勝", "合計", VALUE_BET]
+    assert by_bet.loc["合計", "投資額"] == 200
+    assert by_bet.loc[VALUE_BET, "レース数"] == 1
+    assert by_bet.loc[VALUE_BET, "回収率"] == 2500.0
+    assert details.loc[details["券種"] == VALUE_BET, "的中"].iloc[0] == "3"
+    assert list(settle(pred, payouts)[0]["券種"]) == ["単勝", "合計"]
 
 
 def test_leaks_training() -> None:
