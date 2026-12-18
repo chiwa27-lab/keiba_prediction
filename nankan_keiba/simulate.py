@@ -172,7 +172,9 @@ def predict_saved_races(model: RaceModel, history: pd.DataFrame, start: date, en
     day = features["race_date"].dt.date
     target = features[(day >= start) & (day <= end) & ~features["finish_status"].isin(SCRATCH_STATUSES)]
     if target.empty:
-        return pd.DataFrame(columns=["race_id", "race_date", "horse_number", "horse_name", "win_prob", "pred_rank"])
+        return pd.DataFrame(
+            columns=["race_id", "race_date", "horse_number", "horse_name", "win_prob", "pred_rank", "win_odds"]
+        )
     pred = model.predict(target)
     dates = target[["race_id", "race_date"]].drop_duplicates("race_id")
     pred = pred.merge(dates.assign(race_date=dates["race_date"].dt.strftime("%Y-%m-%d")), on="race_id")

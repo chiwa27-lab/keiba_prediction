@@ -5,8 +5,9 @@ from datetime import date
 import pandas as pd
 
 from nankan_keiba.model import RaceModel
-from nankan_keiba.simulate import leaks_training, payout_table, settle, tickets
+from nankan_keiba.simulate import leaks_training, payout_table, predict_saved_races, settle, tickets
 from nankan_keiba.value import VALUE_BET
+from tests.test_model import _synthetic_history
 
 
 def test_tickets_follow_predicted_marks() -> None:
@@ -104,6 +105,9 @@ def test_settle_value_bets_are_reported_separately() -> None:
     assert by_bet.loc[VALUE_BET, "回収率"] == 2500.0
     assert details.loc[details["券種"] == VALUE_BET, "的中"].iloc[0] == "3"
     assert list(settle(pred, payouts)[0]["券種"]) == ["単勝", "合計"]
+    history, _ = _synthetic_history()
+    empty = predict_saved_races(RaceModel({}, [], False), history, date(2030, 1, 1), date(2030, 1, 1))
+    assert settle(empty, payouts, value=True)[0].empty
 
 
 def test_leaks_training() -> None:
