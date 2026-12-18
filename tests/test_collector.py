@@ -60,7 +60,13 @@ def test_collect_saves_races_and_skips_existing(tmp_path: Path) -> None:
     assert race_result_url("202544090101") not in [url for url, _ in client.requested]
 
     csv_paths = store.export_csv(tmp_path / "csv")
-    assert [p.name for p in csv_paths] == ["races.csv", "results.csv", "payouts.csv", "pedigrees.csv"]
+    assert [p.name for p in csv_paths] == [
+        "races.csv",
+        "results.csv",
+        "payouts.csv",
+        "pedigrees.csv",
+        "odds_snapshots.csv",
+    ]
     store.close()
 
 

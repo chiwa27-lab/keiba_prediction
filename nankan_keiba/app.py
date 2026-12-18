@@ -21,7 +21,11 @@ from nankan_keiba.simulate import BET_TYPES, STAKE_YEN, leaks_training, run_simu
 from nankan_keiba.storage import RaceStore
 from nankan_keiba.webapp import jst_today, last_race_date, load_actual_results, race_label, race_table, update_period
 
-MODEL_LABELS = {"plain": "オッズなし（おすすめ）", "odds": "オッズあり（出馬表の予想オッズを使用）"}
+MODEL_LABELS = {
+    "plain": "オッズなし（おすすめ）",
+    "odds": "オッズあり（出馬表の予想オッズを使用）",
+    "market": "オッズ起点（オッズからのズレを学習。発売中のオッズで予想）",
+}
 
 
 def _parse_args() -> argparse.Namespace:
@@ -29,6 +33,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--db", type=Path, default=Path("data/nankan.sqlite"))
     parser.add_argument("--model-dir", type=Path, default=Path("data/model"))
     parser.add_argument("--odds-model-dir", type=Path, default=Path("data/model_odds"))
+    parser.add_argument("--market-model-dir", type=Path, default=Path("data/model_market"))
     parser.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
     return parser.parse_known_args(sys.argv[1:])[0]
 
@@ -53,6 +58,11 @@ def _load_model(model_dir: str, mtime: float) -> RaceModel:
 def _race_ids(kaisai_date: str, cache_dir: str) -> list[str]:
     with _job_lock():
         return find_race_ids(_client(cache_dir), kaisai_date)
+
+
+def _model_dir(args: argparse.Namespace, model_key: str) -> Path:
+    dirs: dict[str, Path] = {"plain": args.model_dir, "odds": args.odds_model_dir, "market": args.market_model_dir}
+    return dirs[model_key]
 
 
 def _model(model_dir: Path) -> RaceModel | None:
@@ -85,6 +95,8 @@ def _retrain(args: argparse.Namespace) -> None:
     for model_dir, use_odds in ((args.model_dir, False), (args.odds_model_dir, True)):
         model, _ = train_model(features, payouts, use_odds=use_odds)
         model.save(model_dir)
+    model, _ = train_model(features, payouts, objective="market")
+    model.save(args.market_model_dir)
 
 
 def _run_job(label: str, job: str, args: argparse.Namespace) -> None:
@@ -124,7 +136,7 @@ def _sidebar(args: argparse.Namespace) -> None:
     update_help = "DB に無い日から前日までを低負荷で取得します（数分〜）"
     if st.sidebar.button("前日までの結果と血統を取り込む", help=update_help):
         _run_job("取り込んでいます…", "update", args)
-    if st.sidebar.button("モデルを学習し直す", help="保存済みの全データで 2 つのモデルを学習します（数分）"):
+    if st.sidebar.button("モデルを学習し直す", help="保存済みの全データで 3 つのモデルを学習します（数分）"):
         _run_job("学習しています…", "train", args)
 
 
@@ -223,7 +235,7 @@ def _prediction_page(args: argparse.Namespace) -> None:
     if mode.startswith("レース"):
         selected = st.multiselect("レース", race_ids, default=race_ids[:1], format_func=race_label)
     model_key = st.radio("モデル", list(MODEL_LABELS), format_func=MODEL_LABELS.__getitem__, horizontal=True)
-    model = _model(args.model_dir if model_key == "plain" else args.odds_model_dir)
+    model = _model(_model_dir(args, model_key))
     if model is None:
         st.error("学習済みモデルがありません。サイドバーの「モデルを学習し直す」を押してください")
         return
@@ -248,7 +260,7 @@ def _simulation_page(args: argparse.Namespace) -> None:
     model_key = st.radio(
         "モデル", list(MODEL_LABELS), format_func=MODEL_LABELS.__getitem__, horizontal=True, key="sim_model"
     )
-    model = _model(args.model_dir if model_key == "plain" else args.odds_model_dir)
+    model = _model(_model_dir(args, model_key))
     if model is None:
         st.error("学習済みモデルがありません。サイドバーの「モデルを学習し直す」を押してください")
         return

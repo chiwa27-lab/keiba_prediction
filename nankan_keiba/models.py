@@ -88,6 +88,22 @@ class Pedigree:
 
 
 @dataclass
+class OddsSnapshot:
+    """ある時点の単勝・複勝オッズ（1 頭 1 行）. ``odds_status`` は real=発売中・確定, yoso=発売前の予想オッズ."""
+
+    race_id: str
+    horse_number: int
+    fetched_at: str
+    post_time: str | None
+    minutes_before: float | None
+    odds_status: str
+    win_odds: float | None
+    popularity: int | None
+    place_odds_min: float | None
+    place_odds_max: float | None
+
+
+@dataclass
 class RaceResult:
     race: RaceInfo
     entries: list[ResultEntry] = field(default_factory=list)

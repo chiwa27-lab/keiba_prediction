@@ -19,8 +19,9 @@ from .features import CATEGORICAL_FEATURES, feature_columns
 logger = logging.getLogger(__name__)
 
 TARGETS = {"win": "is_win", "top3": "is_top3"}
-OBJECTIVES = ("lambdarank", "binary")
+OBJECTIVES = ("lambdarank", "binary", "market")
 RANK_BOOSTER = "rank"
+MARKET_FEATURE = "market_win_logit"
 
 DEFAULT_PARAMS: dict[str, object] = {
     "objective": "binary",
@@ -59,9 +60,19 @@ class RaceModel:
 
     def predict(self, frame: pd.DataFrame) -> pd.DataFrame:
         """各馬の勝率（レース内で合計 1）・3 着内確率・予想順位を返す."""
+        if self.objective == "market":
+            offsets = market_offsets(frame)
+            frame = frame.assign(**{MARKET_FEATURE: offsets["win"]})
         x = frame[self.features]
         out = frame[["race_id", "horse_number", "horse_name"]].copy()
-        if self.objective == "lambdarank":
+        if self.objective == "market":
+            for name, offset in offsets.items():
+                raw = np.asarray(self.boosters[name].predict(x, raw_score=True), dtype=float)
+                out[f"{name}_raw"] = 1 / (1 + np.exp(-(raw + offset)))
+            out["top3_prob"] = out.pop("top3_raw")
+            win_raw = out.pop("win_raw")
+            out["win_prob"] = win_raw / win_raw.groupby(out["race_id"]).transform("sum")
+        elif self.objective == "lambdarank":
             score = np.asarray(self.boosters[RANK_BOOSTER].predict(x), dtype=float)
             out["win_prob"] = race_softmax(score * self.temperature, out["race_id"])
             out["top3_prob"] = race_top3(out["win_prob"].to_numpy(), out["race_id"], self.place_discount)
@@ -126,16 +137,25 @@ def train(
     objective: str = "binary",
     params: dict[str, object] | None = None,
 ) -> tuple[RaceModel, dict[str, object]]:
-    """時系列で検証してから、全期間で学習し直したモデルと検証結果を返す."""
+    """時系列で検証してから、全期間で学習し直したモデルと検証結果を返す.
+
+    ``objective="market"`` は単勝オッズから出した勝率・3 着内確率を出発点（init_score）にして、
+    オッズからのズレだけを学習する。特徴量には市場勝率の logit だけを加え、人気によって変わるズレ
+    （人気薄が過剰に買われる、など）も学べるようにする（``use_odds`` は無視）。
+    """
     if objective not in OBJECTIVES:
         raise ValueError(f"未対応の objective です: {objective}")
     rows = training_rows(features)
+    if objective == "market":
+        use_odds = False
+        rows = rows[has_market_odds(rows)].reset_index(drop=True)
+        rows = rows.assign(**{MARKET_FEATURE: market_offsets(rows)["win"]})
     valid_from = valid_from or default_valid_from(rows)
     is_valid = rows["race_date"].dt.date >= valid_from
     train_rows, valid_rows = rows[~is_valid], rows[is_valid]
     if train_rows.empty or valid_rows.empty:
         raise ValueError(f"検証開始日 {valid_from} で学習・検証データを分けられません")
-    cols = feature_columns(use_odds)
+    cols = feature_columns(use_odds) + ([MARKET_FEATURE] if objective == "market" else [])
     is_rank = objective == "lambdarank"
     params = {**DEFAULT_PARAMS, **(RANK_PARAMS if is_rank else {}), **(params or {})}
     categorical = [c for c in CATEGORICAL_FEATURES if c in cols]
@@ -144,9 +164,10 @@ def train(
 
     best_rounds: dict[str, int] = {}
     valid_boosters: dict[str, lgb.Booster] = {}
+    is_market = objective == "market"
     for name in names:
-        dtrain = _dataset(train_rows, cols, name, categorical)
-        dvalid = _dataset(valid_rows, cols, name, categorical, reference=dtrain)
+        dtrain = _dataset(train_rows, cols, name, categorical, market=is_market)
+        dvalid = _dataset(valid_rows, cols, name, categorical, reference=dtrain, market=is_market)
         booster = lgb.train(
             params,
             dtrain,
@@ -180,7 +201,7 @@ def train(
     for name in names:
         rounds = int(best_rounds[name] * len(rows) / len(train_rows))
         final_boosters[name] = lgb.train(
-            params, _dataset(rows, cols, name, categorical), num_boost_round=max(rounds, 1)
+            params, _dataset(rows, cols, name, categorical, market=is_market), num_boost_round=max(rounds, 1)
         )
     final_calibration = (
         _calibrate(rows, cols, params, categorical, int(best_rounds[RANK_BOOSTER] * len(rows) / len(train_rows)))
@@ -218,7 +239,17 @@ def _dataset(
     name: str,
     categorical: list[str],
     reference: lgb.Dataset | None = None,
+    *,
+    market: bool = False,
 ) -> lgb.Dataset:
+    if market:
+        return lgb.Dataset(
+            rows[cols],
+            rows[TARGETS[name]],
+            init_score=market_offsets(rows)[name],
+            categorical_feature=categorical,
+            reference=reference,
+        )
     if name == RANK_BOOSTER:
         group = rows.groupby("race_id", sort=False).size().to_numpy()
         return lgb.Dataset(
@@ -242,6 +273,37 @@ def _calibrate(
     win_prob = race_softmax(score * temperature, race_id)
     discount = fit_place_discount(win_prob, race_id, calib_rows["is_top3"].to_numpy(dtype=float))
     return temperature, discount
+
+
+def has_market_odds(frame: pd.DataFrame) -> pd.Series:
+    """レースの全馬に単勝オッズがある行（取消・除外は学習データに含まれない）."""
+    odds = pd.to_numeric(frame["win_odds"], errors="coerce")
+    return (odds > 0).groupby(frame["race_id"]).transform("all")
+
+
+def market_offsets(frame: pd.DataFrame) -> dict[str, npt.NDArray[np.float64]]:
+    """単勝オッズから出した勝率・3 着内確率の logit（ズレ学習の出発点）.
+
+    勝率は 1/オッズ をレース内で合計 1 にしたもの、3 着内確率はその勝率から Plackett-Luce で求める。
+    オッズの無い馬はそのレースで最も人気の無い馬と同じオッズとみなす。全馬にオッズの無いレースは全馬同じ確率から始める。
+    """
+    race_id = frame["race_id"].reset_index(drop=True)
+    odds = pd.to_numeric(frame["win_odds"], errors="coerce").reset_index(drop=True)
+    odds = odds.where(odds > 0)
+    odds = odds.fillna(odds.groupby(race_id).transform("max"))
+    if odds.isna().any():
+        missing = sorted(set(race_id[odds.isna()]))
+        logger.warning("単勝オッズ（予想オッズ）が無いため、全馬同じ確率から予想します: %s", ", ".join(missing))
+        odds = odds.fillna(1.0)
+    q = 1 / odds
+    win = np.asarray(q / q.groupby(race_id).transform("sum"), dtype=float)
+    top3 = np.clip(race_top3(win, race_id), 1e-4, 1 - 1e-4)
+    return {"win": _logit(win), "top3": _logit(top3)}
+
+
+def _logit(p: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    pp = np.clip(p, 1e-6, 1 - 1e-6)
+    return np.asarray(np.log(pp / (1 - pp)), dtype=float)
 
 
 def race_softmax(score: npt.ArrayLike, race_id: pd.Series) -> npt.NDArray[np.float64]:

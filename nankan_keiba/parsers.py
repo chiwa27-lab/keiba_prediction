@@ -7,11 +7,12 @@ from collections.abc import Iterable
 from bs4 import BeautifulSoup, Tag
 
 from .config import NANKAN_PLACES
-from .models import Kaisai, Payout, Pedigree, RaceInfo, RaceResult, ResultEntry
+from .models import Kaisai, OddsSnapshot, Payout, Pedigree, RaceInfo, RaceResult, ResultEntry
 
 _KAISAI_LINK_RE = re.compile(r"kaisai_date=(\d{8})&(?:amp;)?kaisai_id=(\d{10})")
 _RESULT_LINK_RE = re.compile(r"result\.html\?race_id=(\d{12})")
 _SHUTUBA_LINK_RE = re.compile(r"shutuba\.html\?race_id=(\d{12})")
+_RACE_ID_IN_LINK_RE = re.compile(r"(?:shutuba|result)\.html\?race_id=(\d{12})")
 _SCRATCH_STATUSES = ("取消", "除外")
 _ID_IN_PATH_RE = {
     "horse": re.compile(r"/horse/(\w+)"),
@@ -48,6 +49,93 @@ def parse_shutuba_ids(html: str, kaisai_date: str, place_codes: Iterable[str] = 
         for rid in {*_SHUTUBA_LINK_RE.findall(html), *_RESULT_LINK_RE.findall(html)}
         if rid[4:6] in codes and rid[0:4] == kaisai_date[0:4] and rid[6:10] == kaisai_date[4:8]
     )
+
+
+def parse_post_times(html: str, kaisai_date: str, place_codes: Iterable[str] = NANKAN_PLACES) -> dict[str, str]:
+    """レース一覧から、指定日・対象競馬場の race_id ごとの発走時刻（HH:MM）を抽出する."""
+    wanted = set(parse_shutuba_ids(html, kaisai_date, place_codes))
+    times: dict[str, str] = {}
+    for item in BeautifulSoup(html, "lxml").select("li.RaceList_DataItem"):
+        link = item.find("a", href=True)
+        m = _RACE_ID_IN_LINK_RE.search(str(link.get("href"))) if isinstance(link, Tag) else None
+        if not m or m.group(1) not in wanted:
+            continue
+        for span in item.select(".RaceData span"):
+            t = re.fullmatch(r"(\d{1,2}):(\d{2})", _text(span))
+            if t:
+                times[m.group(1)] = f"{int(t.group(1)):02d}:{t.group(2)}"
+                break
+    return times
+
+
+def parse_odds(
+    html: str, race_id: str, *, fetched_at: str, post_time: str | None = None, minutes_before: float | None = None
+) -> list[OddsSnapshot]:
+    """単勝・複勝オッズのページを読み取る. 発売前は予想オッズ（単勝のみ）を ``odds_status='yoso'`` で返す."""
+    soup = BeautifulSoup(html, "lxml")
+    tables: dict[str, Tag] = {}
+    status = "real"
+    for table in soup.select("table.RaceOdds_HorseList_Table"):
+        heading = _text(table.find_previous("h2"))
+        if "予想オッズ" in heading:
+            status = "yoso"
+            tables.setdefault("win", table)
+        elif heading.startswith("単勝"):
+            tables.setdefault("win", table)
+        elif heading.startswith("複勝"):
+            tables.setdefault("place", table)
+    if "win" not in tables:
+        raise ParseError(f"{race_id}: 単勝オッズの表が見つかりません（ページ構造変更の可能性）")
+
+    win = _odds_rows(tables["win"])
+    place = _odds_rows(tables["place"]) if "place" in tables else {}
+    ranked = sorted((odds, n) for n, (odds, _) in win.items() if odds[0] is not None)
+    rank = {n: i for i, (_, n) in enumerate(ranked, 1)}
+    snapshots = []
+    for number in sorted(win):
+        (win_odds, _), popularity = win[number]
+        place_min, place_max = place.get(number, ((None, None), None))[0]
+        snapshots.append(
+            OddsSnapshot(
+                race_id=race_id,
+                horse_number=number,
+                fetched_at=fetched_at,
+                post_time=post_time,
+                minutes_before=minutes_before,
+                odds_status=status,
+                win_odds=win_odds,
+                popularity=popularity if popularity is not None else rank.get(number),
+                place_odds_min=place_min,
+                place_odds_max=place_max,
+            )
+        )
+    if not snapshots:
+        raise ParseError(f"{race_id}: オッズが見つかりません")
+    return snapshots
+
+
+def _odds_rows(table: Tag) -> dict[int, tuple[tuple[float | None, float | None], int | None]]:
+    """馬番 → ((オッズ下限, 上限), 人気). 単勝は下限と上限が同じ値、取消などは None."""
+    header = table.find("tr")
+    headers = [_text(th) for th in header.find_all("th")] if isinstance(header, Tag) else []
+    umaban = next((i for i, h in enumerate(headers) if h.startswith("馬")), None)
+    odds_col = next((i for i, h in enumerate(headers) if "オッズ" in h), None)
+    ninki = next((i for i, h in enumerate(headers) if h == "人気"), None)
+    if umaban is None or odds_col is None:
+        raise ParseError("オッズ表の列が読み取れません（ページ構造変更の可能性）")
+    rows: dict[int, tuple[tuple[float | None, float | None], int | None]] = {}
+    for tr in table.find_all("tr")[1:]:
+        cells = tr.find_all("td", recursive=False)
+        if len(cells) <= max(umaban, odds_col):
+            continue
+        number = _to_int(_text(cells[umaban]))
+        if number is None:
+            continue
+        values = [float(v) for v in re.findall(r"\d+(?:\.\d+)?", _text(cells[odds_col]))]
+        low, high = (values[0], values[-1]) if values else (None, None)
+        popularity = _to_int(_text(cells[ninki])) if ninki is not None and ninki < len(cells) else None
+        rows[number] = ((low, high), popularity if values else None)
+    return rows
 
 
 def parse_shutuba(html: str, race_id: str) -> RaceResult:

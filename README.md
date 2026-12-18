@@ -79,8 +79,8 @@ Windows では、リポジトリ直下の `start_web_windows.bat` をダブル�
 
 1. 「開催日」を選ぶと、その日の南関東の開催とレースが表示されます（既定は日本時間の今日）。
 2. 「全レース（朝の予想）」か「レースを選ぶ（発走直前の予想）」を選びます。レースを選ぶと、その日の前のレースの結果から馬場傾向を計算して使います。
-3. モデル（オッズなし / オッズあり）を選び、「予想する」を押します。1〜2 分でレースごとの予想表（印・勝率・3 着内率・オッズ・人気）が出ます。結果が DB に保存済みのレースは着順も表示し、CSV でダウンロードできます。
-4. サイドバーの「前日までの結果と血統を取り込む」で DB を最新にし、「モデルを学習し直す」でモデルを作り直せます（月 1 回程度で十分です）。
+3. モデル（オッズなし / オッズあり / オッズ起点）を選び、「予想する」を押します。1〜2 分でレースごとの予想表（印・勝率・3 着内率・オッズ・人気）が出ます。結果が DB に保存済みのレースは着順も表示し、CSV でダウンロードできます。
+4. サイドバーの「前日までの結果と血統を取り込む」で DB を最新にし、「モデルを学習し直す」で 3 つのモデル（`data/model`・`data/model_odds`・`data/model_market`）を作り直せます（月 1 回程度で十分です）。
 
 netkeiba へのアクセスは `predict` と同じく低負荷（3〜4 秒に 1 件）で、画面を複数開いても 1 つずつ実行します。
 `--db` `--model-dir` `--odds-model-dir` `--cache-dir` `--port` `--no-browser` で場所やポートを変えられます。
@@ -100,11 +100,25 @@ python -m nankan_keiba simulate --from 2026-10-21 [--to 2026-10-31] [--model-dir
 | 3 連複 | ◎・○ と ◎・▲ の 2 頭軸から残り全頭（重なる買い目は 1 点） |
 | 3 連単 | 1 着 ◎・2 着 ○ か ▲・3 着 残り全頭 |
 
-- 取消・除外の馬は除いて予想し、同じ日の前のレースの結果は使います（発走直前の予想と同じ条件）。オッズありモデルは確定オッズを使うので、実際に買う時点より有利です。
+- 取消・除外の馬は除いて予想し、同じ日の前のレースの結果は使います（発走直前の予想と同じ条件）。オッズありモデル・オッズ起点モデルは確定オッズを使うので、実際に買う時点より有利です。
 - 発売のなかった券種はそのレースでは買わなかったものとします。
 - モデルの学習期間に含まれる日は実際より成績が良く出るため、画面に注意を表示します。
 
-## 取得の流れ
+### 発走 30 分前のオッズを保存する
+
+```bash
+# 今日（日本時間）の南関東の全レースについて、発走 30 分前に単勝・複勝オッズを 1 回ずつ取得して保存
+python -m nankan_keiba odds
+python -m nankan_keiba odds --minutes-before 10 --places 44   # 取得タイミング・競馬場を指定
+```
+
+- 起動するとレース一覧（1 リクエスト）から発走時刻を読み、各レースの発走 N 分前まで待ってオッズページ `odds/index.html?type=b1&race_id=` を 1 リクエストずつ取得します。その日の最終レースまで終了しません。
+- 起動が遅れて N 分前を過ぎていても、発走 1 分前までならすぐに取得します（実際に何分前だったかを `minutes_before` に記録）。発走後のレースは取得しません。
+- 発売開始前は netkeiba の予想オッズ（単勝のみ）を `odds_status='yoso'` として保存します。発売中のオッズは `odds_status='real'` です。
+- Windows では `start_odds_windows.bat` をダブルクリックするか、タスク スケジューラで開催日の朝（第 1 レースの 30 分以上前）に起動してください。PC がスリープすると取得できません。
+- 過去のレースの発走前オッズは後から取得できないため、使えるのは保存を始めた日以降のレースだけです。
+
+
 
 1. 月間カレンダー `top/calendar.html?year=&month=` から南関東 4 場の開催日（`kaisai_id`）を抽出
 2. 開催日ごとのレース一覧 `top/race_list_sub.html?kaisai_date=` から `race_id` を抽出
@@ -124,6 +138,8 @@ python -m nankan_keiba simulate --from 2026-10-21 [--to 2026-10-31] [--model-dir
 **payouts**（1 払戻 1 行）: `race_id, bet_type, combination, payout_yen, popularity`
 （`combination` は `-` 区切り。馬単・枠単・3連単は着順どおりの並び）
 
+**odds_snapshots**（取得 1 回・1 頭 1 行）: `race_id, horse_number, fetched_at(日本時間 ISO), post_time, minutes_before(発走の何分前に取得したか), odds_status(real/yoso), win_odds, popularity, place_odds_min, place_odds_max`
+
 **pedigrees**（1 頭 1 行）: `horse_id, sire_id, sire_name, sire_line(例: Mr. Prospector系), sire_sire_id, sire_sire_name, dam_id, dam_name, damsire_id, damsire_name`
 
 `horse_id` / `jockey_id` / `trainer_id` は netkeiba の ID なので、今後の血統・馬柱情報の取得でキーとして使えます。
@@ -138,6 +154,7 @@ python -m nankan_keiba train
 python -m nankan_keiba train --valid-from 2026-08-01   # 検証期間の開始日を指定
 python -m nankan_keiba train --use-odds                # 単勝オッズ・人気も特徴量に使う
 python -m nankan_keiba train --objective lambdarank    # レース内の順位を直接学習（既定は binary）
+python -m nankan_keiba train --objective market --model-dir data/model_market  # オッズからのズレだけを学習
 
 # 予想（出馬表を取得。CSV は data/predictions/ に保存）
 python -m nankan_keiba predict --date 2026-10-12 --places 45
@@ -148,6 +165,7 @@ python -m nankan_keiba predict --race-id 202645101201 202645101202
 - **学習方式**（`--objective`）:
   - `binary`（既定）: 1 着（`is_win`）と 3 着内（`is_top3`）を別々の二値分類で学習します。
   - `lambdarank`: レースを 1 グループとして、レース内の順位を直接学習します（関連度は 1 着 3・2 着 2・3 着 1・着外 0）。スコアはレース内 softmax で勝率に変換し、3 着内確率は Plackett-Luce モデルで計算します。softmax の温度と 2・3 着の割引係数は、学習期間の直近 20% を除いて学習し直したモデルで、除いた期間に合わせます。
+  - `market`: 単勝オッズから出した勝率（1/オッズ をレース内で合計 1 にしたもの）と、そこから Plackett-Luce で求めた 3 着内確率を LightGBM の出発点（`init_score`、logit）にし、オッズでは説明できない「人気より走る・走らない」分だけを学習します。特徴量にはオッズの代わりに市場勝率の logit だけを加え、「人気薄ほど過剰に買われる」のような人気によって変わるズレも学べるようにしています。予想時は出馬表のその時点のオッズ（発売前は予想オッズ）を出発点にするので、発走直前に予想してください。学習には確定オッズを使っているため、発走前オッズでの成績は `odds` で保存したデータが貯まってから確認が必要です。
 - **特徴量**（`nankan_keiba/features.py`）: すべて「そのレースより前」の結果だけから作ります。同日の結果は、同じ競馬場でそのレースより前に終わったレースの馬場傾向（下記）だけに使い、それ以外の集計は前日までです。
   - 馬: 出走数・勝率・3 着内率、前走からの日数、距離変更、前走/直近 3・5 走の相対着順・タイム差（勝ち馬との差）・上がり 3F 順位・人気、同競馬場での勝率・3 着内率、同距離での成績、基準タイム差・人気応答率・先行度（下記）
   - 基準タイム差: 同じ競馬場・コース・距離・馬場状態で前日までに走った全馬の平均タイムとの差（1000m あたりの秒）。サンプルが 30 頭未満なら馬場状態を問わない平均を使います。前走・直近 3/5 走平均・直近 5 走ベストと、そのレース内順位を使います
