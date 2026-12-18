@@ -9,6 +9,7 @@ import pytest
 
 from nankan_keiba.features import build_features
 from nankan_keiba.model import (
+    MARKET_FEATURE,
     RaceModel,
     log_loss,
     market_offsets,
@@ -131,3 +132,4 @@ def test_market_model_starts_from_odds(tmp_path: Path) -> None:
     assert model.objective == "market"
     assert not model.use_odds
     assert "win_odds" not in model.features
+    assert MARKET_FEATURE in model.features

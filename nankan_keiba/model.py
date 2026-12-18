@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 TARGETS = {"win": "is_win", "top3": "is_top3"}
 OBJECTIVES = ("lambdarank", "binary", "market")
 RANK_BOOSTER = "rank"
+MARKET_FEATURE = "market_win_logit"
 
 DEFAULT_PARAMS: dict[str, object] = {
     "objective": "binary",
@@ -59,10 +60,12 @@ class RaceModel:
 
     def predict(self, frame: pd.DataFrame) -> pd.DataFrame:
         """各馬の勝率（レース内で合計 1）・3 着内確率・予想順位を返す."""
+        if self.objective == "market":
+            offsets = market_offsets(frame)
+            frame = frame.assign(**{MARKET_FEATURE: offsets["win"]})
         x = frame[self.features]
         out = frame[["race_id", "horse_number", "horse_name"]].copy()
         if self.objective == "market":
-            offsets = market_offsets(frame)
             for name, offset in offsets.items():
                 raw = np.asarray(self.boosters[name].predict(x, raw_score=True), dtype=float)
                 out[f"{name}_raw"] = 1 / (1 + np.exp(-(raw + offset)))
@@ -137,7 +140,8 @@ def train(
     """時系列で検証してから、全期間で学習し直したモデルと検証結果を返す.
 
     ``objective="market"`` は単勝オッズから出した勝率・3 着内確率を出発点（init_score）にして、
-    オッズからのズレだけを学習する。オッズは特徴量には使わない（``use_odds`` は無視）。
+    オッズからのズレだけを学習する。特徴量には市場勝率の logit だけを加え、人気によって変わるズレ
+    （人気薄が過剰に買われる、など）も学べるようにする（``use_odds`` は無視）。
     """
     if objective not in OBJECTIVES:
         raise ValueError(f"未対応の objective です: {objective}")
@@ -145,12 +149,13 @@ def train(
     if objective == "market":
         use_odds = False
         rows = rows[has_market_odds(rows)].reset_index(drop=True)
+        rows = rows.assign(**{MARKET_FEATURE: market_offsets(rows)["win"]})
     valid_from = valid_from or default_valid_from(rows)
     is_valid = rows["race_date"].dt.date >= valid_from
     train_rows, valid_rows = rows[~is_valid], rows[is_valid]
     if train_rows.empty or valid_rows.empty:
         raise ValueError(f"検証開始日 {valid_from} で学習・検証データを分けられません")
-    cols = feature_columns(use_odds)
+    cols = feature_columns(use_odds) + ([MARKET_FEATURE] if objective == "market" else [])
     is_rank = objective == "lambdarank"
     params = {**DEFAULT_PARAMS, **(RANK_PARAMS if is_rank else {}), **(params or {})}
     categorical = [c for c in CATEGORICAL_FEATURES if c in cols]
