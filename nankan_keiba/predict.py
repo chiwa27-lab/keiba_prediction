@@ -17,6 +17,7 @@ from .model import RaceModel
 from .models import RaceResult
 from .parsers import ParseError, parse_result, parse_shutuba, parse_shutuba_ids
 from .storage import RaceStore
+from .value import value_bets, value_text
 
 logger = logging.getLogger(__name__)
 
@@ -152,9 +153,11 @@ def run_prediction(client: PoliteHttpClient, db_path: Path, model: RaceModel, ra
     return PredictionRun(pred, len(same_day), len(missing))
 
 
-def format_predictions(pred: pd.DataFrame) -> str:
+def format_predictions(pred: pd.DataFrame, *, value: bool = False) -> str:
+    """予想の一覧. ``value=True`` なら、レースごとに期待値で選んだ単勝の買い目（または見送り）も出す."""
     lines: list[str] = []
-    for _, race in pred.groupby("race_id", sort=True):
+    bets = value_bets(pred) if value else None
+    for race_id, race in pred.groupby("race_id", sort=True):
         head = race.iloc[0]
         lines.append(f"■ {head['race_date']} {head['place_name']}{int(head['race_number'])}R {head['race_name']}")
         for _, r in race.iterrows():
@@ -163,4 +166,6 @@ def format_predictions(pred: pd.DataFrame) -> str:
                 f"  {int(r['pred_rank']):>2}位  {int(r['horse_number']):>2} {r['horse_name']:<12}"
                 f" 勝率 {r['win_prob']:6.1%}  3着内 {r['top3_prob']:6.1%}{odds}"
             )
+        if bets is not None:
+            lines.append(f"  → {value_text(bets[bets['race_id'] == race_id])}")
     return "\n".join(lines)
