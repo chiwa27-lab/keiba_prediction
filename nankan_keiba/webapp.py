@@ -59,8 +59,11 @@ def load_actual_results(db_path: Path, race_ids: Iterable[str]) -> pd.DataFrame:
         )
 
 
-def race_table(pred: pd.DataFrame, actual: pd.DataFrame) -> pd.DataFrame:
-    """1 レース分の予想を、予想順位の順に画面表示用の列名で返す。結果があれば着順も付ける."""
+def race_table(pred: pd.DataFrame, actual: pd.DataFrame, *, show_ev: bool = False) -> pd.DataFrame:
+    """1 レース分の予想を、予想順位の順に画面表示用の列名で返す。結果があれば着順も付ける.
+
+    ``show_ev=True`` なら、期待値（勝率×オッズ）の列も付ける。
+    """
     df = pred.sort_values("pred_rank").reset_index(drop=True)
     out = pd.DataFrame(
         {
@@ -75,6 +78,8 @@ def race_table(pred: pd.DataFrame, actual: pd.DataFrame) -> pd.DataFrame:
             "人気": df["popularity"],
         }
     )
+    if show_ev:
+        out["期待値"] = df["win_prob"] * pd.to_numeric(df["win_odds"], errors="coerce")
     race_actual = actual[actual["race_id"].isin(set(df["race_id"]))]
     if not race_actual.empty:
         by_number = race_actual.set_index(race_actual["horse_number"].astype(int))

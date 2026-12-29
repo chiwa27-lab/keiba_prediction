@@ -19,6 +19,7 @@ from nankan_keiba.model import train as train_model
 from nankan_keiba.predict import find_race_ids, run_prediction
 from nankan_keiba.simulate import BET_TYPES, STAKE_YEN, leaks_training, run_simulation
 from nankan_keiba.storage import RaceStore
+from nankan_keiba.value import VALUE_RULE_TEXT, pair_bets, value_bets, value_text
 from nankan_keiba.webapp import jst_today, last_race_date, load_actual_results, race_label, race_table, update_period
 
 MODEL_LABELS = {
@@ -154,6 +155,7 @@ def _predict(args: argparse.Namespace, model: RaceModel, race_ids: list[str]) ->
             load_actual_results(args.db, race_ids),
             run.same_day_races,
             leaks_training(model, latest),
+            model.objective == "market",
         )
     except (AccessDeniedError, FetchError) as exc:
         st.error(f"netkeiba から取得できませんでした（{exc}）。時間をおいて試してください")
@@ -167,7 +169,7 @@ def _show_result() -> None:
     result = st.session_state.get("result")
     if result is None:
         return
-    pred, actual, same_day_races, leaked = result
+    pred, actual, same_day_races, leaked, is_market = result
     if pred.empty:
         st.info("予想できる出走馬がいませんでした")
         return
@@ -182,17 +184,31 @@ def _show_result() -> None:
     if not actual.empty:
         note = "この日の結果もモデルの学習に使っているため、実際より当たって見えます。" if leaked else ""
         st.caption(f"結果が出ているレースは着順も表示しています。{note}")
+    bets = value_bets(pred) if is_market else None
+    pairs = pair_bets(pred) if is_market else None
+    if bets is not None and pairs is not None:
+        st.markdown("#### 買いのレース")
+        st.caption(f"{VALUE_RULE_TEXT}的中率は低い（1 割前後）ので、少額を長く続ける前提の買い方です。")
+        buy_races = sorted(set(bets["race_id"]) | set(pairs["race_id"]))
+        if not buy_races:
+            st.info("妙味のある馬がいないため、全レース見送りです")
+        for race_id in buy_races:
+            text = value_text(bets[bets["race_id"] == race_id], pairs[pairs["race_id"] == race_id])
+            st.success(f"{race_label(str(race_id))}　{text}")
     for race_id, race in pred.groupby("race_id", sort=True):
         head = race.iloc[0]
         st.subheader(f"{race_label(str(race_id))}　{head['race_name']}（{int(head['distance'])}m）")
+        if bets is not None and pairs is not None:
+            st.markdown(f"**{value_text(bets[bets['race_id'] == race_id], pairs[pairs['race_id'] == race_id])}**")
         st.dataframe(
-            race_table(race, actual),
+            race_table(race, actual, show_ev=bets is not None),
             hide_index=True,
             width="stretch",
             column_config={
                 "勝率": st.column_config.ProgressColumn(format="%.1f%%", min_value=0, max_value=100),
                 "3着内率": st.column_config.ProgressColumn(format="%.1f%%", min_value=0, max_value=100),
                 "オッズ": st.column_config.NumberColumn(format="%.1f"),
+                "期待値": st.column_config.NumberColumn(format="%.2f"),
             },
         )
 

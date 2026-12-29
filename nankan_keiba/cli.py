@@ -291,7 +291,7 @@ def _run_predict(args: argparse.Namespace) -> int:
     out = args.out or Path("data/predictions") / f"{args.date or race_ids[0]}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     pred.to_csv(out, index=False, encoding="utf-8-sig")
-    print(format_predictions(pred))
+    print(format_predictions(pred, value=model.objective == "market"))
     logger.info("予想結果を保存しました: %s", out)
     return 0
 
