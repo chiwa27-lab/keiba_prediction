@@ -293,7 +293,7 @@ def _run_predict(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     pred.to_csv(out, index=False, encoding="utf-8-sig")
     is_market = model.objective == "market"
-    excel = out.parent / f"YOSOU_{args.date or race_ids[0]}.xlsx"
+    excel = out.with_name(f"YOSOU_{out.stem}.xlsx")
     excel.write_bytes(prediction_workbook(pred, value=is_market))
     print(format_predictions(pred, value=is_market))
     logger.info("予想結果を保存しました: %s, %s", out, excel)
