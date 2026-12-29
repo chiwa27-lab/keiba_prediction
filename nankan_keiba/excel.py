@@ -38,8 +38,17 @@ def deviation_scores(pred: pd.DataFrame) -> pd.Series:
     return score.where(std > 0, 50.0)
 
 
+def place_labels(pred: pd.DataFrame) -> pd.Series:
+    """競馬場の表示名. 複数の開催日が混ざるときは「12/16 川崎」のように日付を付ける."""
+    if pred["race_date"].nunique() <= 1:
+        return pred["place_name"]
+    day = pd.to_datetime(pred["race_date"])
+    return day.dt.month.astype(str) + "/" + day.dt.day.astype(str) + " " + pred["place_name"]
+
+
 def prediction_workbook(pred: pd.DataFrame, *, value: bool = False) -> bytes:
     """予想結果シート（各レース上位 5 頭）. ``value=True`` なら買い目・期待値のシートも付ける."""
+    pred = pred.assign(place_label=place_labels(pred))
     wb = Workbook()
     ws = wb.active
     assert ws is not None
@@ -90,7 +99,7 @@ def _outline(ws: Worksheet, first_row: int, last_row: int, first_col: int, last_
 
 def _write_predictions(ws: Worksheet, pred: pd.DataFrame) -> None:
     pred = pred.assign(deviation=deviation_scores(pred)).sort_values(["race_id", "pred_rank"])
-    places = list(dict.fromkeys(pred.sort_values("race_id")["place_name"]))
+    places = list(dict.fromkeys(pred.sort_values("race_id")["place_label"]))
     race_numbers = sorted({_race_number(r) for r in pred["race_id"]})
     width = len(PREDICTION_HEADER)
     ws.row_dimensions[1].height = ROW_HEIGHT
@@ -99,7 +108,7 @@ def _write_predictions(ws: Worksheet, pred: pd.DataFrame) -> None:
         _header(ws, PREDICTION_HEADER, col)
         for offset, w in PREDICTION_WIDTHS.items():
             ws.column_dimensions[ws.cell(row=1, column=col + offset).column_letter].width = w
-        at_place = pred[pred["place_name"] == place]
+        at_place = pred[pred["place_label"] == place]
         for i, number in enumerate(race_numbers):
             top = 2 + i * len(MARKS)
             race = at_place[at_place["race_id"].map(_race_number) == number].head(len(MARKS))
@@ -126,7 +135,7 @@ def _write_bets(ws: Worksheet, pred: pd.DataFrame) -> None:
     honmei = pred.sort_values(["race_id", "pred_rank"]).drop_duplicates("race_id").set_index("race_id")
     row = 2
     for race_id, race in pred.sort_values("race_id").groupby("race_id", sort=True):
-        place, number = race["place_name"].iloc[0], _race_number(str(race_id))
+        place, number = race["place_label"].iloc[0], _race_number(str(race_id))
         top_horse = honmei.loc[race_id]
         honmei_text = f"{int(top_horse['horse_number'])}番 {top_horse['horse_name']}"
         lines: list[list[object]] = []
@@ -179,7 +188,7 @@ def _write_expected_values(ws: Worksheet, pred: pd.DataFrame) -> None:
             key = (race_id, horse.horse_number)
             tags = [t for t, keys in (("単勝", win_keys), ("妙味馬", axis_keys)) if key in keys]
             values: list[object] = [
-                horse.place_name,
+                horse.place_label,
                 _race_number(str(race_id)),
                 MARKS[j] if j < len(MARKS) else None,
                 int(horse.horse_number),

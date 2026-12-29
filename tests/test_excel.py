@@ -5,7 +5,7 @@ from io import BytesIO
 import pandas as pd
 from openpyxl import load_workbook
 
-from nankan_keiba.excel import MARKS, deviation_scores, prediction_workbook
+from nankan_keiba.excel import MARKS, deviation_scores, place_labels, prediction_workbook
 from nankan_keiba.predict import OUTPUT_COLUMNS
 
 
@@ -59,3 +59,14 @@ def test_value_sheets_list_bets_and_skipped_races() -> None:
     tagged = {ev.cell(row=r, column=4).value: ev.cell(row=r, column=10).value for r in range(2, 8)}
     assert tagged[4] == "単勝・妙味馬" and tagged[1] is None
     assert abs(ev["I5"].value - 0.05 * 30.0) < 1e-9
+
+
+def test_races_from_different_days_are_kept_apart() -> None:
+    first = _pred()
+    second = first.assign(race_id=first["race_id"].str.replace("1216", "1217"), race_date="2026-12-17")
+    pred = pd.concat([first, second], ignore_index=True)
+    assert set(place_labels(pred)) == {"12/16 川崎", "12/17 川崎"}
+    ws = _load(pred, value=True)["予想結果"]
+    assert ws["A2"].value == "12/16 川崎" and ws["G2"].value == "12/17 川崎"
+    assert ws["E2"].value == "馬1" and ws["K2"].value == "馬1"
+    assert place_labels(first).tolist() == ["川崎"] * len(first)
