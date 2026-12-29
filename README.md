@@ -79,7 +79,7 @@ Windows では、リポジトリ直下の `start_web_windows.bat` をダブル�
 
 1. 「開催日」を選ぶと、その日の南関東の開催とレースが表示されます（既定は日本時間の今日）。
 2. 「全レース（朝の予想）」か「レースを選ぶ（発走直前の予想）」を選びます。レースを選ぶと、その日の前のレースの結果から馬場傾向を計算して使います。
-3. モデル（オッズなし / オッズあり / オッズ起点）を選び、「予想する」を押します。1〜2 分でレースごとの予想表（印・勝率・3 着内率・オッズ・人気）が出ます。結果が DB に保存済みのレースは着順も表示し、CSV でダウンロードできます。
+3. モデル（オッズなし / オッズあり / オッズ起点）を選び、「予想する」を押します。1〜2 分でレースごとの予想表（印・勝率・3 着内率・オッズ・人気）が出ます。結果が DB に保存済みのレースは着順も表示し、CSV と Excel でダウンロードできます。Excel（`YOSOU_<日付>.xlsx`）は「予想結果」シートに競馬場ごとの各レース上位 5 頭（◎〇▲△☆・馬番・馬名・予想偏差値＝レース内の勝率の偏差値）を並べます。「オッズ起点」モデルでは、買い目（単勝・妙味馬-◎ の馬連・ワイド、見送り）の「買い目」シートと、全馬の勝率・オッズ・期待値の「期待値」シートも付きます。
 4. サイドバーの「前日までの結果と血統を取り込む」で DB を最新にし、「モデルを学習し直す」で 3 つのモデル（`data/model`・`data/model_odds`・`data/model_market`）を作り直せます（月 1 回程度で十分です）。
 
 netkeiba へのアクセスは `predict` と同じく低負荷（3〜4 秒に 1 件）で、画面を複数開いても 1 つずつ実行します。
@@ -169,7 +169,7 @@ python -m nankan_keiba train --use-odds                # 単勝オッズ・人�
 python -m nankan_keiba train --objective lambdarank    # レース内の順位を直接学習（既定は binary）
 python -m nankan_keiba train --objective market --model-dir data/model_market  # オッズからのズレだけを学習
 
-# 予想（出馬表を取得。CSV は data/predictions/ に保存）
+# 予想（出馬表を取得。CSV と Excel は data/predictions/ に保存）
 python -m nankan_keiba predict --date 2026-10-12 --places 45
 python -m nankan_keiba predict --race-id 202645101201 202645101202
 ```

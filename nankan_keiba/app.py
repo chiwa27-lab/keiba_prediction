@@ -13,6 +13,7 @@ import streamlit as st
 from nankan_keiba import spat4, spat4_browser
 from nankan_keiba.client import AccessDeniedError, FetchError, PoliteHttpClient, RequestBudgetExceeded
 from nankan_keiba.collector import Collector, collect_pedigrees
+from nankan_keiba.excel import prediction_workbook
 from nankan_keiba.features import build_features, load_history, load_win_payouts
 from nankan_keiba.model import RaceModel
 from nankan_keiba.model import train as train_model
@@ -180,6 +181,12 @@ def _show_result() -> None:
         pred.to_csv(index=False).encode("utf-8-sig"),
         file_name=f"prediction_{pred['race_date'].iloc[0]}.csv",
         mime="text/csv",
+    )
+    st.download_button(
+        "予想を Excel でダウンロード",
+        prediction_workbook(pred, value=is_market),
+        file_name=f"YOSOU_{pred['race_date'].iloc[0]}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
     if not actual.empty:
         note = "この日の結果もモデルの学習に使っているため、実際より当たって見えます。" if leaked else ""

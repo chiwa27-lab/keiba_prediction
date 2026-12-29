@@ -13,6 +13,7 @@ from pathlib import Path
 from .client import AccessDeniedError, FetchError, PoliteHttpClient, RequestBudgetExceeded
 from .collector import Collector, collect_pedigrees, default_period
 from .config import DEFAULT_INTERVAL_SEC, DEFAULT_JITTER_SEC, DEFAULT_USER_AGENT, MIN_INTERVAL_SEC, NANKAN_PLACES
+from .excel import prediction_workbook
 from .features import build_features, load_history, load_win_payouts
 from .model import OBJECTIVES, RaceModel
 from .model import train as train_model
@@ -291,8 +292,11 @@ def _run_predict(args: argparse.Namespace) -> int:
     out = args.out or Path("data/predictions") / f"{args.date or race_ids[0]}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     pred.to_csv(out, index=False, encoding="utf-8-sig")
-    print(format_predictions(pred, value=model.objective == "market"))
-    logger.info("予想結果を保存しました: %s", out)
+    is_market = model.objective == "market"
+    excel = out.with_name(f"YOSOU_{out.stem}.xlsx")
+    excel.write_bytes(prediction_workbook(pred, value=is_market))
+    print(format_predictions(pred, value=is_market))
+    logger.info("予想結果を保存しました: %s, %s", out, excel)
     return 0
 
 
