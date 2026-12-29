@@ -12,7 +12,7 @@ import pandas as pd
 
 from .features import build_features, load_history
 from .model import RaceModel
-from .value import VALUE_BET, VALUE_LABEL, value_bets
+from .value import PAIR_BET_TYPES, VALUE_BET, VALUE_BETS, pair_bets, pair_combination, value_bets
 
 STAKE_YEN = 100
 SCRATCH_STATUSES = ("取消", "除外")
@@ -91,7 +91,8 @@ def settle(
     """予想（race_id・horse_number・pred_rank）と払戻から、レース別・券種別の収支と券種別の集計を返す.
 
     発売のなかった券種（払戻が保存されていない券種）はそのレースでは買わなかったものとする。
-    ``value=True`` なら、期待値で選んだ単勝（``value_bets``。予想に ``win_odds`` が必要）も別に集計する。
+    ``value=True`` なら、期待値で選んだ単勝（``value_bets``）と馬連・ワイド（``pair_bets``）も別に集計する
+    （予想に ``win_odds`` が必要）。
     """
     table = payout_table(payouts)
     rows: list[dict[str, object]] = []
@@ -110,6 +111,18 @@ def settle(
                 race_date = bets["race_date"].iloc[0] if "race_date" in bets else None
                 combos = {(int(h),) for h in bets["horse_number"]}
                 rows.append(_detail_row(race_id, race_date, VALUE_BET, combos, paid))
+        dates = (
+            predictions.drop_duplicates("race_id").set_index("race_id")["race_date"]
+            if "race_date" in predictions
+            else None
+        )
+        for _, pair in pair_bets(predictions).iterrows():
+            race_id = pair["race_id"]
+            for bet in PAIR_BET_TYPES:
+                paid = table.get((str(race_id), bet))
+                if paid:
+                    race_date = dates[race_id] if dates is not None else None
+                    rows.append(_detail_row(race_id, race_date, f"{bet}（妙味）", {pair_combination(pair)}, paid))
     details = pd.DataFrame(rows, columns=DETAIL_COLUMNS)
     return summarize(details), details
 
@@ -130,7 +143,7 @@ def _detail_row(
 
 
 def summarize(details: pd.DataFrame) -> pd.DataFrame:
-    """券種別の集計と、◎○▲△ の買い目の合計. 期待値で選んだ単勝は合計に含めず、最後の行に出す."""
+    """券種別の集計と、◎○▲△ の買い目の合計. 期待値で選んだ買い目は合計に含めず、最後の行に出す."""
     rows = []
     for bet, label in BET_TYPES.items():
         d = details[details["券種"] == bet]
@@ -138,11 +151,12 @@ def summarize(details: pd.DataFrame) -> pd.DataFrame:
             continue
         rows.append(_summary_row(bet, label, d))
     if rows:
-        total = _summary_row("合計", "", details[details["券種"] != VALUE_BET])
+        total = _summary_row("合計", "", details[~details["券種"].isin(VALUE_BETS)])
         rows.append({**total, "的中レース数": None, "的中率": None})
-    value = details[details["券種"] == VALUE_BET]
-    if not value.empty:
-        rows.append(_summary_row(VALUE_BET, VALUE_LABEL, value))
+    for bet, label in VALUE_BETS.items():
+        value = details[details["券種"] == bet]
+        if not value.empty:
+            rows.append(_summary_row(bet, label, value))
     return pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
 
 

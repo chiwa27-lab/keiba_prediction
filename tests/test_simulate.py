@@ -94,17 +94,25 @@ def test_settle_value_bets_are_reported_separately() -> None:
         }
     )
     payouts = pd.DataFrame(
-        [("r1", "単勝", "3", 2500), ("r2", "単勝", "1", 110)],
+        [
+            ("r1", "単勝", "3", 2500),
+            ("r2", "単勝", "1", 110),
+            ("r1", "馬連", "1-3", 3000),
+            ("r1", "ワイド", "1-3", 800),
+            ("r1", "ワイド", "1-2", 150),
+        ],
         columns=["race_id", "bet_type", "combination", "payout_yen"],
     )
     summary, details = settle(pred, payouts, value=True)
     by_bet = summary.set_index("券種")
-    assert list(summary["券種"]) == ["単勝", "合計", VALUE_BET]
-    assert by_bet.loc["合計", "投資額"] == 200
+    assert list(summary["券種"]) == ["単勝", "ワイド", "馬連", "合計", VALUE_BET, "馬連（妙味）", "ワイド（妙味）"]
+    assert by_bet.loc["馬連（妙味）", "回収率"] == 3000.0
+    assert by_bet.loc["ワイド（妙味）", "払戻額"] == 800
+    assert by_bet.loc["合計", "投資額"] == 200 + 200 + 200
     assert by_bet.loc[VALUE_BET, "レース数"] == 1
     assert by_bet.loc[VALUE_BET, "回収率"] == 2500.0
     assert details.loc[details["券種"] == VALUE_BET, "的中"].iloc[0] == "3"
-    assert list(settle(pred, payouts)[0]["券種"]) == ["単勝", "合計"]
+    assert list(settle(pred, payouts)[0]["券種"]) == ["単勝", "ワイド", "馬連", "合計"]
     history, _ = _synthetic_history()
     empty = predict_saved_races(RaceModel({}, [], False), history, date(2030, 1, 1), date(2030, 1, 1))
     assert settle(empty, payouts, value=True)[0].empty

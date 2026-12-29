@@ -19,7 +19,7 @@ from nankan_keiba.model import train as train_model
 from nankan_keiba.predict import find_race_ids, run_prediction
 from nankan_keiba.simulate import BET_TYPES, STAKE_YEN, leaks_training, run_simulation
 from nankan_keiba.storage import RaceStore
-from nankan_keiba.value import VALUE_RULE_TEXT, value_bets, value_text
+from nankan_keiba.value import VALUE_RULE_TEXT, pair_bets, value_bets, value_text
 from nankan_keiba.webapp import jst_today, last_race_date, load_actual_results, race_label, race_table, update_period
 
 MODEL_LABELS = {
@@ -185,19 +185,21 @@ def _show_result() -> None:
         note = "この日の結果もモデルの学習に使っているため、実際より当たって見えます。" if leaked else ""
         st.caption(f"結果が出ているレースは着順も表示しています。{note}")
     bets = value_bets(pred) if is_market else None
-    if bets is not None:
+    pairs = pair_bets(pred) if is_market else None
+    if bets is not None and pairs is not None:
         st.markdown("#### 買いのレース")
-        st.caption(f"{VALUE_RULE_TEXT}的中率は低い（1〜2 割）ので、少額を長く続ける前提の買い方です。")
-        if bets.empty:
+        st.caption(f"{VALUE_RULE_TEXT}的中率は低い（1 割前後）ので、少額を長く続ける前提の買い方です。")
+        buy_races = sorted(set(bets["race_id"]) | set(pairs["race_id"]))
+        if not buy_races:
             st.info("妙味のある馬がいないため、全レース見送りです")
-        else:
-            for race_id, race_bets in bets.groupby("race_id", sort=True):
-                st.success(f"{race_label(str(race_id))}　{value_text(race_bets)}")
+        for race_id in buy_races:
+            text = value_text(bets[bets["race_id"] == race_id], pairs[pairs["race_id"] == race_id])
+            st.success(f"{race_label(str(race_id))}　{text}")
     for race_id, race in pred.groupby("race_id", sort=True):
         head = race.iloc[0]
         st.subheader(f"{race_label(str(race_id))}　{head['race_name']}（{int(head['distance'])}m）")
-        if bets is not None:
-            st.markdown(f"**{value_text(bets[bets['race_id'] == race_id])}**")
+        if bets is not None and pairs is not None:
+            st.markdown(f"**{value_text(bets[bets['race_id'] == race_id], pairs[pairs['race_id'] == race_id])}**")
         st.dataframe(
             race_table(race, actual, show_ev=bets is not None),
             hide_index=True,
