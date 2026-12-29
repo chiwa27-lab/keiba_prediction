@@ -155,6 +155,9 @@ def _write_bets(ws: Worksheet, pred: pd.DataFrame) -> None:
         _outline(ws, first, row - 1, 1, len(BET_HEADER))
     note = ws.cell(row=row + 1, column=1, value=VALUE_RULE_TEXT)
     note.font = FONT
+    note.alignment = Alignment(vertical="top", wrap_text=True)
+    ws.merge_cells(start_row=row + 1, start_column=1, end_row=row + 1, end_column=len(BET_HEADER))
+    ws.row_dimensions[row + 1].height = ROW_HEIGHT * 3
 
 
 def _write_expected_values(ws: Worksheet, pred: pd.DataFrame) -> None:
